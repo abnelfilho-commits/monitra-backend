@@ -11,6 +11,7 @@ from app.schemas.registros_longitudinais import (
     RegistroLongitudinalCreate,
     RegistroLongitudinalUpdate,
     RegistroLongitudinalOut,
+    RegistroLongitudinalReadOut,
 )
 from app.services.registros_longitudinais import (
     criar_registro_longitudinal,
@@ -43,7 +44,7 @@ def criar_registro(
     }
 
 
-@router.get("/{registro_id}", response_model=RegistroLongitudinalOut)
+@router.get("/{registro_id}", response_model=RegistroLongitudinalReadOut)
 def obter_registro(
     registro_id: int,
     db: Session = Depends(get_db),
@@ -53,7 +54,12 @@ def obter_registro(
     if record is None:
         raise HTTPException(404, 'Registro não encontrado.')
     authorized_patient(db, usuario, record.paciente_id, record.modulo_id)
-    return obter_registro_longitudinal(db, registro_id)
+    result = obter_registro_longitudinal(db, registro_id)
+    result.update(criado_por_usuario_id=record.criado_por_usuario_id,
+                  criado_por_responsavel_id=record.criado_por_responsavel_id,
+                  contexto_assistencial_id=record.contexto_assistencial_id,
+                  criado_em=record.criado_em)
+    return result
 
 
 @router.patch("/{registro_id}", response_model=RegistroLongitudinalOut)

@@ -1,3 +1,10 @@
+from app.core.deps import get_usuario_atual
+from app.services.care_lines.access import authorized_line
+from app.services.daily_record.providers.common import resolve_form, resolve_fields
+from app.services.daily_record.providers.neuro import FIELDS
+from app.services.daily_record.exceptions import DailyRecordError
+from app.models.modular import CampoFormulario
+from app.schemas.daily_form import DailyFormResponse
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 from sqlalchemy import text
@@ -142,3 +149,30 @@ def obter_formulario_por_codigo(
             for campo in campos
         ]
     }
+
+@router.get("/diario/{care_line}", response_model=DailyFormResponse)
+def obter_formulario_diario(care_line: str, db: Session = Depends(get_db),
+                            usuario=Depends(get_usuario_atual)):
+    """Read-only canonical Neuro configuration; never select an ambiguous form."""
+    line = authorized_line(db, usuario, care_line, write=True)
+    if line.code != "NEURO":
+        raise HTTPException(400, "DAILY_LINE_NOT_SUPPORTED")
+    try:
+        with db.no_autoflush:
+            form = resolve_form(db, line)
+            identities = resolve_fields(db, form.id, dict.fromkeys(FIELDS))
+            fields = db.query(CampoFormulario).filter(
+                CampoFormulario.id.in_(identities.keys())).order_by(
+                    CampoFormulario.ordem, CampoFormulario.id).all()
+            if (len(fields) != len(FIELDS) or
+                    {f.nome_campo for f in fields} != set(FIELDS) or
+                    any(not f.ativo or f.formulario_id != form.id for f in fields)):
+                raise HTTPException(409, "DAILY_CONFIGURATION_UNAVAILABLE")
+            return dict(care_line=line.code, modulo_id=line.module_id,
+                        formulario_id=form.id, tipo=form.tipo, ativo=form.ativo,
+                        eligible_form_count=1, campos=[dict(
+                            id=f.id, nome_campo=f.nome_campo, tipo_campo=f.tipo_campo,
+                            obrigatorio=f.obrigatorio, ordem=f.ordem, opcoes=f.opcoes,
+                            regra_exibicao=f.regra_exibicao, ativo=f.ativo) for f in fields])
+    except DailyRecordError:
+        raise HTTPException(409, "DAILY_CONFIGURATION_UNAVAILABLE") from None
