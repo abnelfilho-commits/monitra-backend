@@ -49,6 +49,39 @@ def timestamp_text(value):
 
 
 
+def instrument_max(application):
+    """Presentation metadata from the implemented instrument/version, never a rescore."""
+    from app.services.phq9_contract import FIELDS as PHQ_FIELDS
+    from app.services.gad7_contract import FIELDS as GAD_FIELDS
+    from app.services.clinical_engine.assessments.phq9_engine import PHQ9Engine
+    from app.services.clinical_engine.assessments.gad7_engine import GAD7Engine
+    r = application['result']
+    if r.get('score_max') is not None:
+        return r['score_max']
+    code = str(r.get('instrumento') or application['instrument']).replace('-', '').upper()
+    for engine, fields in ((PHQ9Engine, PHQ_FIELDS), (GAD7Engine, GAD_FIELDS)):
+        if code == engine.instrumento and r.get('versao') == engine.versao:
+            return sum(max(int(value) for value, _ in options) for _, _, options in fields)
+    return 'não informado'
+
+
+def comparative_rows(c):
+    records = sorted(data(c)['checkins'], key=lambda r: (r.data_hora, r.id))
+    evidence = (getattr(c.clinical_reading, 'evidence', None) or {}).get('dimensions', {})
+    rows = []
+    for key, (label, options) in DIMENSIONS.items():
+        values = [v for v, _ in options]
+        first = records[0].respostas.get(key) if records else None
+        last = records[-1].respostas.get(key) if records else None
+        def category(value):
+            return 'Não se aplica' if value == 'NAO_SE_APLICA' else dict(options).get(value, 'Não informado')
+        direction = (values.index(last) > values.index(first)) - (values.index(last) < values.index(first)) if len(records) > 1 and first in values and last in values else None
+        change = {1:'Mais favorável', -1:'Menos favorável', 0:'Sem mudança', None:'Não comparável'}[direction]
+        rows.append([label, category(first), category(last), change,
+                     DESCRIPTIONS.get(evidence.get(key, {}).get('state'), 'Comparação indisponível')])
+    return rows
+
+
 class Identification(BaseSectionBuilder):
     code = 'MENTAL_IDENTIFICATION'
     def build(self, c):
@@ -88,9 +121,13 @@ class Summary(BaseSectionBuilder):
                         ('Sessões', len(d['sessions']))],
             'paragraphs': ['Contagens dos registros selecionados; não representam escores clínicos.'],
         }, order=len(result.components)))
-        alerts = getattr(c.clinical_reading, 'alerts', None) or []
+        alerts = list(getattr(c.clinical_reading, 'alerts', None) or [])
+        alerts.extend(alert for group in d['assessments'].values() for a in group['applications'] for alert in a['result'].get('alertas', []))
+        alerts = list(dict.fromkeys(alerts))
         if alerts:
             record(result, 'Pontos de atenção assistencial', paragraphs=alerts)
+            result.components[-1].data['single_heading'] = True
+        result.add_component(ReportComponent('MENTAL_COMPARISON', {'rows': comparative_rows(c)}, order=len(result.components)))
         return result
 
 
@@ -114,6 +151,9 @@ class Dimensions(BaseSectionBuilder):
                 'points': [{'id':r.id, 'timestamp':timestamp_text(r.data_hora),
                             'answer':r.respostas.get(key)} for r in records],
             }, order=len(result.components)))
+        dimensions = [x.data for x in result.components if x.type == 'MENTAL_DIMENSION']
+        result.components.insert(1, ReportComponent('MENTAL_OVERVIEW', {'dimensions': dimensions}, order=1))
+        for i, component in enumerate(result.components): component.order = i
         return result
 
 
@@ -132,6 +172,8 @@ class Wellbeing(BaseSectionBuilder):
                     label = 'Solicitação de apoio autorreferida' if key == 'pedido_ajuda' else DIMENSIONS[key][0] if key in DIMENSIONS else label
                     fields.append((label, 'Não informado' if r.respostas[key] is None else dict(options).get(r.respostas[key], r.respostas[key])))
             record(result, f'Check-in #{r.id}' + (' · Baseline inicial' if r.baseline else ' · Acompanhamento'), fields)
+            result.components[-1].data['compact'] = True
+            result.components[-1].data['allow_split'] = True
         return empty(result)
 
 
@@ -144,7 +186,7 @@ class Assessments(BaseSectionBuilder):
                 r = application['result']
                 metrics = []
                 if r.get('score') is not None:
-                    metrics.append(('Resultado oficial', f"{r['score']}/{r.get('score_max') or {'PHQ-9':27, 'GAD-7':21}.get(application['instrument'], 'não informado')}"))
+                    metrics.append(('Resultado oficial', f"{r['score']}/{instrument_max(application)}"))
                 metrics.extend((domain.get('nome', domain.get('label', domain['codigo'])),
                                 f"{domain['score']}/100") for domain in r.get('dominios', []))
                 fields = [('Data/hora registrada', timestamp_text(application['recorded_at'])),

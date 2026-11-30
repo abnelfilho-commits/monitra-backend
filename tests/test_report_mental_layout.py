@@ -19,7 +19,7 @@ def context(long=False):
         modalidade='AUTORRELATO', canal='WHATSAPP', respondente_pessoa_id=5, registrador_profissional_id=None)
     assessments = {}
     for i, name in enumerate(['PHQ-9', 'GAD-7', 'CBI']):
-        result = dict(instrumento_label=name, versao='1', interpretacao=f'Interpretação oficial sintética de {name}, sem recálculo.', alertas=['Alerta oficial sintético.'])
+        result = dict(instrumento_label=name, versao='1.0', interpretacao=f'Interpretação oficial sintética de {name}, sem recálculo.', alertas=['Alerta oficial sintético.'])
         if name == 'CBI':
             result['dominios'] = [dict(codigo='PESSOAL', nome='Burnout Pessoal', score=25),
                                   dict(codigo='TRABALHO', nome='Relacionado ao Trabalho', score=40),
@@ -44,7 +44,7 @@ class MentalLayoutTests(unittest.TestCase):
     def test_record_groups_and_provenance(self):
         r=report(context())
         self.assertEqual(len(r.sections),13)
-        self.assertTrue(all(c.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS', 'MENTAL_DIMENSION') for s in r.sections for c in s.components))
+        self.assertTrue(all(c.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS', 'MENTAL_DIMENSION', 'MENTAL_OVERVIEW', 'MENTAL_COMPARISON') for s in r.sections for c in s.components))
         instruments=r.get_section('MENTAL_ASSESSMENTS').components
         self.assertEqual(len(instruments),3)
         self.assertNotIn('Resultado oficial:',str(instruments[2].data))
@@ -84,7 +84,8 @@ class MentalLayoutTests(unittest.TestCase):
                         and f'Interpretação oficial sintética de {instrument}, sem recálculo.' in page.extract_text()
                         for page in pages), instrument)
             self.assertNotIn('Risco atual', text)
-            self.assertNotIn('Tendência', text)
+            self.assertIn('Tendência longitudinal', text)
+            self.assertNotIn('Risco global', text)
             for n,p in enumerate(pages,1):
                 t=p.extract_text()
                 self.assertIn('Relatório Longitudinal - Saúde Mental',t)

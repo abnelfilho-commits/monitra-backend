@@ -42,16 +42,16 @@ def representative_context():
 class PresentationTests(unittest.TestCase):
     def test_dimensions_preserve_official_categories_and_comparison(self):
         c=representative_context();s=Dimensions().build(c)
-        self.assertEqual(len(s.components),8)
-        for component,(key,(_,options)) in zip(s.components[1:],DIMENSIONS.items()):
+        self.assertEqual(len(s.components),9)
+        for component,(key,(_,options)) in zip([x for x in s.components if x.type=='MENTAL_DIMENSION'],DIMENSIONS.items()):
             self.assertEqual(component.data['categories'],options)
             self.assertEqual(len(component.data['points']),9)
             self.assertEqual(component.data['points'][3]['answer'],c.collected_data['MENTAL_HEALTH_PROVIDER']['checkins'][3].respostas[key])
-        self.assertIn('insuficientes',s.components[5].data['comparison'])
-        self.assertEqual(s.components[2].data['categories'][-1][0],'NENHUMA')
+        self.assertIn('insuficientes',s.components[6].data['comparison'])
+        self.assertEqual(s.components[3].data['categories'][-1][0],'NENHUMA')
 
     def test_gaps_never_connected_and_same_day_kept(self):
-        c=representative_context();d=Dimensions().build(c).components[1].data
+        c=representative_context();d=Dimensions().build(c).components[2].data
         d['points']=[dict(id=i,timestamp='07/10/2026 12:00 UTC',answer=a) for i,a in enumerate(['BOM',None,'NAO_SE_APLICA','BOM'])]
         styles=getSampleStyleSheet();styles={'section':styles['Heading2'],'body':styles['BodyText'],'metadata':styles['Normal']}
         flow=dimension_component(d,450,styles)[0]._content
@@ -63,7 +63,7 @@ class PresentationTests(unittest.TestCase):
         for n in (0,1):
             c=representative_context();c.collected_data['MENTAL_HEALTH_PROVIDER']['checkins']=c.collected_data['MENTAL_HEALTH_PROVIDER']['checkins'][:n]
             c.clinical_reading=NS(**describe_checkins(c.collected_data['MENTAL_HEALTH_PROVIDER']['checkins']))
-            for x in Dimensions().build(c).components[1:]:self.assertIn('insuficientes' if n else 'indisponível',x.data['comparison'])
+            for x in [x for x in Dimensions().build(c).components if x.type=='MENTAL_DIMENSION']:self.assertIn('insuficientes' if n else 'indisponível',x.data['comparison'])
 
     def test_timezone_and_official_text_and_provenance(self):
         self.assertEqual(timestamp_text('2026-11-08T23:00:00-04:00'),'09/11/2026 03:00 UTC')

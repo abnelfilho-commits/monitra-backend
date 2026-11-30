@@ -292,9 +292,9 @@ class PDFRenderer(BaseRenderer):
         if data.get('paragraphs'):
             # A separate full-width table avoids ReportLab's spanned-cell split
             # measuring long narrative text at the narrow label-column width.
-            notes = Table([[para(heading, styles['metadata'])]] +
+            notes = Table(([] if data.get('single_heading') else [[para(heading, styles['metadata'])]]) +
                           [[para(text)] for text in data['paragraphs']],
-                          colWidths=[width], repeatRows=1, splitByRow=1, splitInRow=1, hAlign='LEFT')
+                          colWidths=[width], repeatRows=0 if data.get('single_heading') else 1, splitByRow=1, splitInRow=1, hAlign='LEFT')
             notes.setStyle(TableStyle([
                 ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#F8FAFC')),
                 ('BOX', (0, 0), (-1, -1), .5, colors.HexColor('#E2E8F0')),
@@ -308,7 +308,7 @@ class PDFRenderer(BaseRenderer):
         # Keep compact records (score, fields and official interpretation) together.
         # Long narratives retain the split-capable tables above.
         height = sum(item.wrap(width, 10000)[1] for item in output[1:])
-        if keep_compact and height <= 14 * cm:
+        if keep_compact and not data.get('allow_split') and height <= 14 * cm:
             return [KeepTogether(output[1:])]
         return output
 
@@ -1373,6 +1373,11 @@ class PDFRenderer(BaseRenderer):
                     section_story.append(
                         Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
+
+                if component.type in ('MENTAL_COMPARISON', 'MENTAL_OVERVIEW'):
+                    from .mental_presentation import comparison_component, overview_component
+                    builder = comparison_component if component.type == 'MENTAL_COMPARISON' else overview_component
+                    section_story.extend(builder(component.data, document.width, styles))
 
                 if component.type == 'MENTAL_DIMENSION':
                     from .mental_presentation import dimension_component
