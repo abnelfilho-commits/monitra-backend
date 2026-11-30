@@ -332,6 +332,12 @@ class PDFRenderer(BaseRenderer):
         if report.report_code == 'CLN-MENTAL-001':
             document.report_header = "Relatório Longitudinal - Saúde Mental"
 
+        neuro = report.report_code == 'CLN-001'
+        if neuro:
+            from . import neuro_presentation
+            styles['section'] = ParagraphStyle('NeuroSection', parent=styles['section'], spaceBefore=6, spaceAfter=5)
+            styles['body'] = ParagraphStyle('NeuroBody', parent=styles['body'],
+                                           fontSize=9, leading=12, spaceAfter=3, allowWidows=0, allowOrphans=0)
         story = []
 
         story.append(
@@ -343,7 +349,7 @@ class PDFRenderer(BaseRenderer):
         )
 
         story.append(
-            Spacer(1, 0.4 * cm)
+            Spacer(1, (0.2 if neuro else 0.4) * cm)
         )
 
         subject_name = (
@@ -370,7 +376,7 @@ class PDFRenderer(BaseRenderer):
         )
 
         story.append(
-            Spacer(1, 0.7 * cm)
+            Spacer(1, (0.2 if neuro else 0.7) * cm)
         )
 
         if report.report_code == 'CLN-MENTAL-001':
@@ -378,23 +384,27 @@ class PDFRenderer(BaseRenderer):
                 f"<b>Período:</b> {format_date_pt_br(report.period_start)} a {format_date_pt_br(report.period_end)}",
                 styles['metadata']))
 
-        for section in (sorted(report.sections, key=lambda item: item.order) if report.report_code == 'CLN-MENTAL-001' else report.sections):
+        for section in (neuro_presentation.sections_for_pdf(report) if neuro else
+                        sorted(report.sections, key=lambda item: item.order) if report.report_code == 'CLN-MENTAL-001' else report.sections):
 
             section_story = []
+            if neuro:
+                section_story.append(CondPageBreak(180 if section.code == 'NEURO_EVIDENCE' else 80 if section.code in ('NEURO_JOURNEY', 'NEURO_PERIOD') else 45))
             if report.report_code == "CLN-MENTAL-001":
                 # Reserve room for the heading and the beginning of its first block.
                 section_story.append(CondPageBreak(4 * cm))
 
-            section_story.append(
-                Paragraph(
-                    section.title,
-                    ParagraphStyle("MentalSection", parent=styles["section"], keepWithNext=False)
-                    if report.report_code == "CLN-MENTAL-001" else styles["section"],
+            if not (neuro and section.code == 'IDENTIFICATION'):
+                section_story.append(
+                    Paragraph(
+                        section.title,
+                        ParagraphStyle("MentalSection", parent=styles["section"], keepWithNext=False)
+                        if report.report_code == "CLN-MENTAL-001" else styles["section"],
+                    )
                 )
-            )
 
             story.append(
-                Spacer(1, 0.2 * cm)
+                Spacer(1, (0.05 if neuro else 0.2) * cm)
             )
 
             for component in section.components:
@@ -434,6 +444,10 @@ class PDFRenderer(BaseRenderer):
                         clinical_moment_raw,
                         clinical_moment_raw.replace("_", " ").title(),
                     )
+
+                    if neuro:
+                        risk = neuro_presentation.label(data.get('risk') or 'sem_dados')
+                        clinical_moment = neuro_presentation.label(clinical_moment_raw)
 
                     protocol = (
                         data.get("protocol")
@@ -566,7 +580,7 @@ class PDFRenderer(BaseRenderer):
                     section_story.append(card)
 
                     section_story.append(
-                        Spacer(1, 0.35 * cm)
+                        Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
                     
                 if component.type == "JOURNEY_INDICATORS":
@@ -703,7 +717,7 @@ class PDFRenderer(BaseRenderer):
                     )
 
                     section_story.append(
-                        Spacer(1, 0.35 * cm)
+                        Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
                     
                 if component.type == "PTS_EXECUTION":
@@ -857,7 +871,7 @@ class PDFRenderer(BaseRenderer):
                     )
 
                     section_story.append(
-                        Spacer(1, 0.35 * cm)
+                        Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
 
                     section_story.append(
@@ -877,7 +891,7 @@ class PDFRenderer(BaseRenderer):
                             Paragraph(
                                 (
                                     f"{completed_sessions} de "
-                                    f"{total_sessions} sessões realizadas "
+                                    f"{total_sessions} {'sessão realizada' if neuro and total_sessions == 1 else 'sessões realizadas'} "
                                     f"({execution_rate:.0f}%)"
                                 ),
                                 styles["body"],
@@ -885,7 +899,7 @@ class PDFRenderer(BaseRenderer):
                         )
 
                         section_story.append(
-                            Spacer(1, 0.15 * cm)
+                            Spacer(1, (0.02 if neuro else 0.15) * cm)
                         )
 
                         progress_width = 15.6 * cm
@@ -992,7 +1006,7 @@ class PDFRenderer(BaseRenderer):
                         )
 
                     section_story.append(
-                        Spacer(1, 0.35 * cm)
+                        Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
                     
                 if component.type == "ASSESSMENT_SUMMARY":
@@ -1156,7 +1170,7 @@ class PDFRenderer(BaseRenderer):
                         )
 
                         section_story.append(
-                            Spacer(1, 0.35 * cm)
+                            Spacer(1, (0.1 if neuro else 0.35) * cm)
                         )
 
                 if component.type == "DIAGNOSIS_SUMMARY":
@@ -1357,7 +1371,7 @@ class PDFRenderer(BaseRenderer):
                     )
 
                     section_story.append(
-                        Spacer(1, 0.35 * cm)
+                        Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
 
                 if component.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS'):
@@ -1369,17 +1383,25 @@ class PDFRenderer(BaseRenderer):
                     else:
                         section_story.extend(blocks)
 
+                if neuro and component.type == "NEURO_PERIOD_METRICS":
+                    section_story.extend(neuro_presentation.metrics(component.data, document.width, styles))
+
+                if neuro and component.type == "NEURO_EVOLUTION":
+                    section_story.extend(neuro_presentation.evolution(component.data, document.width, styles))
+
                 if component.type == "PLAIN_TEXT":
-                    for paragraph in str(component.data or '').split('\n'):
+                    for paragraph in (neuro_presentation.narrative(str(component.data or '')) if neuro else str(component.data or '')).split('\n'):
                         if paragraph.strip():
-                            section_story.append(Paragraph(escape(paragraph), styles['body']))
-                            section_story.append(Spacer(1, 0.15 * cm))
+                            section_story.append(Paragraph(escape(paragraph), styles['metadata'] if neuro and section.code == 'IDENTIFICATION' else styles['body']))
+                            section_story.append(Spacer(1, (0.02 if neuro else 0.15) * cm))
 
                 if component.type == "TEXT":
                     content = str(
                         component.data or ""
                     )
 
+                    if neuro:
+                        content = neuro_presentation.narrative(content)
                     paragraphs = content.split("\n\n")
 
                     for paragraph in paragraphs:
@@ -1395,15 +1417,17 @@ class PDFRenderer(BaseRenderer):
                         )
 
                         section_story.append(
-                            Spacer(1, 0.25 * cm)
+                            Spacer(1, (0.1 if neuro else 0.25) * cm)
                         )
                         
-            if report.report_code == 'CLN-MENTAL-001' or any(component.type == 'PLAIN_TEXT' for component in section.components):
+            if neuro and section.code in ('CURRENT_STATUS', 'PTS_EXECUTION'):
+                story.append(KeepTogether(section_story[1:]))
+            elif neuro or report.report_code == 'CLN-MENTAL-001' or any(component.type == 'PLAIN_TEXT' for component in section.components):
                 story.extend(section_story)
             else:
                 story.append(KeepTogether(section_story))
             story.append(
-                Spacer(1, 0.5 * cm)
+                Spacer(1, (0.12 if neuro else 0.5) * cm)
             )
 
         # A trailing spacer can spill onto an otherwise empty final page.

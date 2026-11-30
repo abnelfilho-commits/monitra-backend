@@ -1,3 +1,5 @@
+from ..providers.neuro_period_provider import NeuroPeriodProvider
+from ..sections.neuro_period import NeuroPeriodSection
 """
 Definição oficial do relatório CLN-001.
 """
@@ -29,7 +31,7 @@ from app.services.report_engine.sections.temporal_scope import TemporalScopeSect
 CLN_001 = ReportDefinition(
     code="CLN-001",
     name="Relatório Longitudinal Inteligente",
-    version="1.0",
+    version="2.0",
     domain="CLINICAL",
     slug="clinical-longitudinal-report",
     care_line="NEURO",
@@ -44,10 +46,11 @@ CLN_001 = ReportDefinition(
         PTSProvider,
         SessionProvider,
         NeuroClinicalEngineProvider,
+        NeuroPeriodProvider,
 
     ],
     engines=[],
-    sections=[IdentificationSectionBuilder, TemporalScopeSection],
+    sections=[IdentificationSectionBuilder, TemporalScopeSection, NeuroPeriodSection],
     renderer="PDF",
     required_parameters=[
         "subject_id",

@@ -341,6 +341,7 @@ class TimelineService:
                     rl.data_registro,
                     rl.criado_em,
                     rl.origem,
+                    rl.criado_por_usuario_id,
 
                     MAX(CASE WHEN cf.nome_campo = 'sono_qualidade'
                         THEN rr.valor_numero END) AS sono_qualidade,
@@ -384,7 +385,8 @@ class TimelineService:
                     rl.paciente_id,
                     rl.data_registro,
                     rl.criado_em,
-                    rl.origem
+                    rl.origem,
+                    rl.criado_por_usuario_id
 
                 ORDER BY rl.data_registro DESC, rl.id DESC
             """),
@@ -401,6 +403,9 @@ class TimelineService:
                 "data": TimelineService._iso_timestamp_utc(
                     r.criado_em or r.data_registro
                 ),
+                "data_assistencial": r.data_registro.isoformat() if r.data_registro else None,
+                "lancado_em": TimelineService._iso_timestamp_utc(r.criado_em),
+                "autor_usuario_id": r.criado_por_usuario_id,
                 "descricao": r.observacao,
                 "origem": r.origem or "PROFISSIONAL",
                 "sono_qualidade": str(int(r.sono_qualidade)) if r.sono_qualidade is not None else None,
@@ -435,6 +440,8 @@ class TimelineService:
                 "data": TimelineService._iso_timestamp_utc(
                     i.created_at if i.created_at else i.data_intervencao
                 ),
+                "data_assistencial": i.data_intervencao.date().isoformat() if isinstance(i.data_intervencao, datetime) else i.data_intervencao.isoformat() if i.data_intervencao else None,
+                "lancado_em": TimelineService._iso_timestamp_utc(i.created_at),
                 "data_intervencao": (
                     i.data_intervencao.isoformat()
                     if i.data_intervencao
@@ -491,11 +498,15 @@ class TimelineService:
             )
         )
 
+        # This producer derives session dates from realization/scheduling, not insertion.
+        eventos_sessoes = [dict(event, data_assistencial=str(event["data"])[:10])
+                           if event.get("tipo_evento") == "SESSAO_REALIZADA" and event.get("data")
+                           else event for event in eventos_sessoes]
         timeline.extend(eventos_sessoes)
 
         timeline = sorted(
             timeline,
-            key=lambda x: x["data"],
+            key=lambda x: (x.get("data_assistencial") or str(x.get("data") or "")[:10], str(x.get("lancado_em") or x.get("data") or ""), x.get("tipo_evento", ""), x.get("id", 0)),
             reverse=True
         )
 
