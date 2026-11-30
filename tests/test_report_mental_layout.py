@@ -43,8 +43,8 @@ def report(c):
 class MentalLayoutTests(unittest.TestCase):
     def test_record_groups_and_provenance(self):
         r=report(context())
-        self.assertEqual(len(r.sections),12)
-        self.assertTrue(all(c.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS') for s in r.sections for c in s.components))
+        self.assertEqual(len(r.sections),13)
+        self.assertTrue(all(c.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS', 'MENTAL_DIMENSION') for s in r.sections for c in s.components))
         instruments=r.get_section('MENTAL_ASSESSMENTS').components
         self.assertEqual(len(instruments),3)
         self.assertNotIn('Resultado oficial:',str(instruments[2].data))
@@ -75,7 +75,7 @@ class MentalLayoutTests(unittest.TestCase):
                             content = ' '.join(content.split())
                         self.assertIn(' '.join(value.split()), content)
             first_page = pages[0].extract_text()
-            for heading in ('Resumo Executivo', 'Situação Atual', 'Indicadores da Jornada'):
+            for heading in ('Visão executiva assistencial', 'Situação Atual', 'Indicadores da Jornada'):
                 self.assertIn(heading, first_page)
             if not long:
                 for instrument in ('PHQ-9', 'GAD-7', 'CBI'):
@@ -115,7 +115,7 @@ class MentalLayoutTests(unittest.TestCase):
         self.assertEqual(dict(sessions[0].data['fields'])['Agenda'], '#6')
         self.assertIn('Registro de atendimento:', sessions[0].data['paragraphs'][0])
         instruments = r.get_section('MENTAL_ASSESSMENTS').components
-        self.assertEqual(instruments[0].data['metrics'], [('Resultado oficial', 3)])
+        self.assertEqual(instruments[0].data['metrics'], [('Resultado oficial', '3/27')])
         self.assertEqual(instruments[2].data['metrics'], [('Burnout Pessoal', '25/100'),
             ('Relacionado ao Trabalho', '40/100'), ('Relacionado aos Clientes', '50/100')])
         self.assertLess(summary.order, r.get_section('MENTAL_WELLBEING').order)

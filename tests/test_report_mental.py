@@ -63,7 +63,7 @@ class MentalReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             output = ReportService().render(c, str(Path(tmp)/'mental.pdf'))
             self.assertTrue(Path(output).read_bytes().startswith(b'%PDF'))
-        self.assertEqual(len(c.canonical_report.sections),12)
+        self.assertEqual(len(c.canonical_report.sections),13)
         self.assertIn('Sem registros elegíveis',str(c.canonical_report.sections))
         self.assertEqual(c.subject['pessoa_id'],self.person)
 
@@ -76,7 +76,7 @@ class MentalReportTests(unittest.TestCase):
             care_line='MENTAL_HEALTH',checkins=d['checkins'],assessments=d['assessments'],diagnoses=[],interventions=[])
         self.assertEqual(c.clinical_reading,expected)
         self.assertIsNone(c.clinical_reading.risk)
-        self.assertIn('Solicitação de apoio autorreferida: Sim',str(c.canonical_report.sections))
+        self.assertIn(('Solicitação de apoio autorreferida', 'Sim'), c.canonical_report.get_section('MENTAL_WELLBEING').components[0].data['fields'])
         old = self.report(period_start=date.today()-timedelta(days=3),period_end=date.today()-timedelta(days=1))
         self.assertEqual(old.collected_data['MENTAL_HEALTH_PROVIDER']['checkins'],[])
         self.assertIsNone(old.clinical_reading.reference_date)

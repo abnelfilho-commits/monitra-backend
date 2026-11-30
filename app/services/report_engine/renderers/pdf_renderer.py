@@ -254,8 +254,8 @@ class PDFRenderer(BaseRenderer):
         data = component.data
         compact = data.get('compact', False)
         body = ParagraphStyle('MentalBody', parent=styles['body'],
-                              fontSize=8 if compact else 10,
-                              leading=11 if compact else 15, spaceAfter=3,
+                              fontSize=8 if compact else 9,
+                              leading=11 if compact else 12, spaceAfter=3,
                               allowWidows=0, allowOrphans=0)
         para = lambda value, style=body: Paragraph(escape(str(value)), style)
         if component.type == 'MENTAL_TEXT':
@@ -281,8 +281,8 @@ class PDFRenderer(BaseRenderer):
             ('VALIGN', (0, 0), (-1, -1), 'TOP'),
             ('LEFTPADDING', (0, 0), (-1, -1), 9),
             ('RIGHTPADDING', (0, 0), (-1, -1), 9),
-            ('TOPPADDING', (0, 0), (-1, -1), 5),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+            ('TOPPADDING', (0, 0), (-1, -1), 3),
+            ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
         ]))
         # Scores/domains use the same highlighted numeric treatment as journey cards.
         if data.get('metrics'):
@@ -300,8 +300,8 @@ class PDFRenderer(BaseRenderer):
                 ('BOX', (0, 0), (-1, -1), .5, colors.HexColor('#E2E8F0')),
                 ('LEFTPADDING', (0, 0), (-1, -1), 9),
                 ('RIGHTPADDING', (0, 0), (-1, -1), 9),
-                ('TOPPADDING', (0, 0), (-1, -1), 5),
-                ('BOTTOMPADDING', (0, 0), (-1, -1), 5),
+                ('TOPPADDING', (0, 0), (-1, -1), 3),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 3),
             ]))
             output.append(notes)
         output.append(Spacer(1, .25 * cm))
@@ -1373,6 +1373,10 @@ class PDFRenderer(BaseRenderer):
                     section_story.append(
                         Spacer(1, (0.1 if neuro else 0.35) * cm)
                     )
+
+                if component.type == 'MENTAL_DIMENSION':
+                    from .mental_presentation import dimension_component
+                    section_story.extend(dimension_component(component.data, document.width, styles))
 
                 if component.type in ('MENTAL_TEXT', 'MENTAL_RECORD', 'MENTAL_METRICS'):
                     first_record = component is section.components[0] and component.type == 'MENTAL_RECORD'
