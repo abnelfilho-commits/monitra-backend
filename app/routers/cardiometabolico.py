@@ -2,10 +2,15 @@
 
 from datetime import datetime
 from fastapi import HTTPException, APIRouter, Depends
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 from sqlalchemy.orm import Session
 
-from app.core.deps import get_usuario_atual
+from app.core.deps import get_usuario_atual, oauth2_scheme
+from app.core.security import decodificar_token
+from app.models.paciente import Paciente
+from app.models.profissional import Profissional
+from app.models.profissional_modulo import ProfissionalModulo
+from app.models.modular import ModuloClinico, PacienteModulo
 from app.core.acl import is_admin_global
 
 from app.database import get_db
@@ -1196,8 +1201,40 @@ def dashboard_analytics(
 
 @router.get("/alertas")
 def alertas_cardiometabolico(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    usuario=Depends(get_usuario_atual),
+    token: str = Depends(oauth2_scheme),
     ):
+    # The legacy shared dependency does not distinguish responsible tokens.
+    if decodificar_token(token).get("tipo") not in (None, "usuario"):
+        raise HTTPException(401, "Não autenticado")
+    role = (usuario.perfil or "").strip().upper()
+    if role not in {"ADMIN", "ADMINISTRADOR", "ADMIN_CLINICA", "PROFISSIONAL"}:
+        raise HTTPException(403, "Acesso assistencial negado.")
+    module = db.query(ModuloClinico).filter_by(slug="cardiometabolico", ativo=True).first()
+    if module is None:
+        raise HTTPException(403, "Linha de cuidado indisponível.")
+    if not is_admin_global(usuario) and usuario.clinica_id is None:
+        raise HTTPException(403, "Usuário sem clínica vinculada.")
+    if role == "PROFISSIONAL":
+        enabled = db.query(ProfissionalModulo.id).join(
+            Profissional, Profissional.id == ProfissionalModulo.profissional_id).filter(
+                Profissional.id == usuario.profissional_id,
+                Profissional.ativo.is_(True),
+                Profissional.clinica_id == usuario.clinica_id,
+                ProfissionalModulo.modulo_id == module.id).first()
+        if enabled is None:
+            raise HTTPException(403, "Profissional sem acesso à linha.")
+    linked = db.query(PacienteModulo.id).filter(
+        PacienteModulo.paciente_id == Paciente.id,
+        PacienteModulo.modulo_id == module.id,
+        PacienteModulo.ativo.is_(True)).exists()
+    population = db.query(Paciente.id).filter(Paciente.ativo.is_(True), linked)
+    if not is_admin_global(usuario):
+        population = population.filter(Paciente.clinica_id == usuario.clinica_id)
+    patient_ids = [row.id for row in population.all()]
+    if not patient_ids:
+        return {"total_alertas": 0, "alertas": []}
     rows = db.execute(text("""
         SELECT
             p.id,
@@ -1246,9 +1283,11 @@ def alertas_cardiometabolico(
           ON m.id = rl.modulo_id
 
         WHERE m.slug = 'cardiometabolico'
+          AND p.id IN :patient_ids
 
         GROUP BY p.id, p.nome
-    """)).fetchall()
+    """).bindparams(bindparam("patient_ids", expanding=True)),
+        {"patient_ids": patient_ids}).fetchall()
 
     alertas = []
 
