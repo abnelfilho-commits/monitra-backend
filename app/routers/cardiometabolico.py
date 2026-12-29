@@ -1,4 +1,5 @@
 from app.services import cardio_longitudinal
+from app.services.patient_line_service import list_patients
 from app.services.cardio_evolution import evolution
 from fastapi import Query
 from app.services.care_lines.access import authorized_patient
@@ -14,7 +15,7 @@ from app.services.interventions.http import call as intervention_call, cardio_re
 
 from datetime import datetime
 from fastapi import HTTPException, APIRouter, Depends
-from sqlalchemy import text
+from sqlalchemy import text, bindparam
 from sqlalchemy.orm import Session
 
 from app.core.deps import get_usuario_atual
@@ -77,8 +78,14 @@ def dashboard_analytics(db: Session = Depends(get_db), usuario=Depends(get_usuar
 
 @router.get("/alertas")
 def alertas_cardiometabolico(
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    usuario=Depends(get_usuario_atual),
     ):
+    # Reuse the same authorized legacy population as the Cardio cockpit.
+    # Resolve authorization before reading any clinical observations.
+    patient_ids = [patient.id for patient in list_patients(db, usuario, "CARDIO")]
+    if not patient_ids:
+        return {"total_alertas": 0, "alertas": []}
     rows = db.execute(text("""
         SELECT
             p.id,
@@ -127,9 +134,11 @@ def alertas_cardiometabolico(
           ON m.id = rl.modulo_id
 
         WHERE m.slug = 'cardiometabolico'
+          AND p.id IN :patient_ids
 
         GROUP BY p.id, p.nome
-    """)).fetchall()
+    """).bindparams(bindparam("patient_ids", expanding=True)),
+        {"patient_ids": patient_ids}).fetchall()
 
     alertas = []
 
