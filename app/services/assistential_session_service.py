@@ -320,7 +320,8 @@ class AssistentialSessionService:
         intervencoes = (
             db.query(Intervencao).filter(Intervencao.contexto_assistencial_id.is_(None))
             .filter(
-                Intervencao.paciente_id == paciente.id
+                Intervencao.paciente_id == paciente.id,
+                Intervencao.modulo_id == pts.modulo_id,
             )
             .order_by(
                 Intervencao.data_intervencao.desc()

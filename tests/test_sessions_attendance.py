@@ -375,3 +375,97 @@ class HttpTests(SessionFixture):
         self.assertEqual(status,200,body); self.assertEqual(body['formulario_id'],105)
         status,body=self.request(method,path,payload)
         self.assertEqual(status,409,body)
+
+    def session_snapshot(self):
+        from sqlalchemy import select
+        return [self.db.execute(select(model.__table__).order_by(model.id)).all()
+                for model in (SessaoAssistencial, RegistroLongitudinal, RespostaRegistro)]
+
+    def test_support_can_read_but_cannot_execute_any_session_command(self):
+        session = self.observation_session()
+        self.user.perfil = 'SUPORTE'
+        self.assertEqual(self.request('GET', '/sessoes-assistenciais/paciente/10')[0], 200)
+        states = {'confirmar': 'AGENDADA', 'iniciar': 'CONFIRMADA', 'reagendar': 'AGENDADA',
+                  'finalizar': 'EM_ANDAMENTO', 'registrar-atendimento': 'EM_ANDAMENTO',
+                  'registrar-evolucao': 'REALIZADA'}
+        for method, path, payload in self.operations(session):
+            if method != 'POST':
+                continue
+            with self.subTest(path=path):
+                session.status = states[path.split('/')[-1]]
+                self.db.commit()
+                before = self.session_snapshot()
+                self.assertEqual(self.request(method, path, payload)[0], 403)
+                self.assertEqual(self.session_snapshot(), before)
+
+    def test_cardio_write_requires_persisted_line_and_clinic(self):
+        from app.models import ProfissionalModulo
+        session = self.observation_session(20, 2)
+        self.db.query(ProfissionalModulo).filter_by(profissional_id=70, modulo_id=2).delete()
+        self.db.commit()
+        before = self.session_snapshot()
+        for role, clinic, status in [('PROFISSIONAL', 1, 403), ('ADMIN_CLINICA', 2, 404),
+                                     ('RESPONSAVEL', 1, 403)]:
+            self.user.perfil, self.user.clinica_id = role, clinic
+            for command, payload in [('finalizar', None), ('registrar-atendimento', {'narrativa': 'Synthetic'})]:
+                with self.subTest(role=role, command=command):
+                    path = f'/sessoes-assistenciais/{session.id}/{command}'
+                    self.assertEqual(self.request('POST', path, payload)[0], status)
+                    self.assertEqual(self.session_snapshot(), before)
+
+    def test_materialized_sessions_remain_operable_after_closure(self):
+        for patient, module in [(10, 1), (20, 2)]:
+            with self.subTest(module=module):
+                session = self.observation_session(patient, module)
+                plan = self.db.get(PTS, session.agenda_cuidado.pts_id)
+                plan.status = 'ENCERRADO'
+                self.db.commit()
+                root = f'/sessoes-assistenciais/{session.id}'
+                status, result = self.request('POST', root + '/registrar-atendimento', {'narrativa': 'Synthetic'})
+                self.assertEqual(status, 200, result)
+                self.assertEqual(self.db.get(RegistroLongitudinal, result['registro_id']).modulo_id, module)
+                self.assertEqual(self.request('POST', root + '/finalizar')[0], 200)
+                self.db.expire_all()
+                self.assertEqual((session.status, plan.status), ('REALIZADA', 'ENCERRADO'))
+
+    def test_recent_interventions_scoped_before_limit_in_both_lines(self):
+        from datetime import datetime
+        from app.models import Intervencao, AvaliacaoClinica
+        for model in (Intervencao, AvaliacaoClinica):
+            model.__table__.create(self.engine, checkfirst=True)
+        neuro = self.observation_session()
+        cardio = self.observation_session(20, 2)
+        cardio.paciente_id = 10
+        self.db.get(PTS, cardio.agenda_cuidado.pts_id).paciente_id = 10
+        self.db.add(PacienteModulo(paciente_id=10, modulo_id=2, ativo=True))
+        for module in (1, 2):
+            for day in range(1, 10):
+                self.db.add(Intervencao(id=100 * module + day, modulo_id=module,
+                    paciente_id=30 if day == 9 else 10, contexto_assistencial_id=777 if day == 8 else None,
+                    tipo='Synthetic', descricao='Synthetic', data_intervencao=datetime(2026, 1, day, module)))
+        self.db.commit()
+        for module, session in [(1, neuro), (2, cardio)]:
+            with self.subTest(module=module):
+                status, body = self.request('GET', f'/sessoes-assistenciais/{session.id}')
+                self.assertEqual(status, 200, body)
+                self.assertEqual([item['id'] for item in body['intervencoes']],
+                                 [100 * module + day for day in (7, 6, 5, 4, 3)])
+                self.assertEqual(body['resumo']['intervencoes'], 5)
+
+    def test_mental_context_denial_never_falls_back_to_legacy(self):
+        from app.models.contexto_assistencial import ContextoAssistencial
+        from app.services.pts_mental import PTSDenied, PTSMentalService
+        session = self.observation_session()
+        plan = self.db.get(PTS, session.agenda_cuidado.pts_id)
+        plan.modulo_id, plan.contexto_assistencial_id = 3, 777
+        self.db.add(ContextoAssistencial(id=777, paciente_instituicao_id=88, paciente_id=10,
+            instituicao_id=4, data_inicio=DAY, criado_por_usuario_id=50))
+        self.db.commit()
+        before = self.session_snapshot()
+        # Simulate contextual read access but no write grant at the PostgreSQL policy boundary.
+        with patch.object(PTSMentalService, 'allowed', return_value=object()), \
+             patch.object(PTSMentalService, 'locked_context', side_effect=PTSDenied('Denied')) as guard:
+            path = f'/sessoes-assistenciais/{session.id}/registrar-atendimento'
+            self.assertEqual(self.request('POST', path, {'narrativa': 'Synthetic'})[0], 403)
+            guard.assert_called_once_with(self.db, actor=50, institution=4, person=None, context=777)
+        self.assertEqual(self.session_snapshot(), before)

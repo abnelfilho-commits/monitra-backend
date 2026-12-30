@@ -4,6 +4,7 @@ Existing identity derives from persisted ancestry, never current patient links.
 Mutation methods own one commit/rollback and serialize on the session row.
 """
 from app.services.legacy_scope import legacy_session
+from app.services.care_lines.access import authorized_line
 from datetime import datetime
 from typing import Optional
 
@@ -23,7 +24,7 @@ class SessionService:
     def __init__(self, care_plans=None):
         self.care_plans = care_plans or CarePlanService()
 
-    def context(self, db: Session, identity: int, user, lock: bool = False, clinical: bool = False):
+    def context(self, db: Session, identity: int, user, lock: bool = False, clinical: bool = False, *, write: bool = False):
         session = self.care_plans.row(db, SessaoAssistencial, identity, lock=lock)
         agenda, pts = self.care_plans.agenda(db, session.agenda_cuidado_id, user)
         if session.paciente_id != pts.paciente_id:
@@ -33,6 +34,9 @@ class SessionService:
             line = self.care_plans.assigned(pts)
         elif clinical:
             raise HTTPException(422, 'UNASSIGNED: sessão sem linha de cuidado definida.')
+        if write:
+            # Session commands do not edit the plan or require a currently active PTS.
+            authorized_line(db, user, pts.modulo_id, write=True, registry=self.care_plans.resolver.registry)
         if session.registro_longitudinal_id is not None:
             record = db.query(RegistroLongitudinal).filter(RegistroLongitudinal.contexto_assistencial_id.is_(None)).filter_by(id=session.registro_longitudinal_id).first()
             form = db.query(FormularioModulo).filter_by(id=record.formulario_id).first() if record else None
@@ -78,7 +82,6 @@ class SessionService:
             SessaoAssistencial.profissional_id == user.profissional_id,
             ~foreign_patient, ~foreign_ancestry)
         if care_line is not None:
-            from app.services.care_lines.access import authorized_line
             line = authorized_line(db, user, care_line)
             query = query.join(AgendaCuidado, AgendaCuidado.id == SessaoAssistencial.agenda_cuidado_id).join(
                 PTS, PTS.id == AgendaCuidado.pts_id).filter(PTS.modulo_id == line.module_id)
@@ -90,7 +93,7 @@ class SessionService:
 
     @transaction
     def transition(self, db, identity, user, action, reason: Optional[str] = None):
-        session, _, _ = self.context(db, identity, user, lock=True)
+        session, _, _ = self.context(db, identity, user, lock=True, write=True)
         self.apply_transition(session, action, reason)
         db.flush()
         # Validate/materialize the legacy response before committing.
@@ -154,7 +157,7 @@ class SessionService:
 
     @transaction
     def attend(self, db, identity, user, payload, legacy=False):
-        session, pts, line = self.context(db, identity, user, lock=True, clinical=True)
+        session, pts, line = self.context(db, identity, user, lock=True, clinical=True, write=True)
         allowed = ('EM_ANDAMENTO', 'REALIZADA') if legacy else ('EM_ANDAMENTO',)
         if session.status not in allowed:
             raise HTTPException(422, 'Somente sessões no estado permitido podem registrar atendimento.')
