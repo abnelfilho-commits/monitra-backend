@@ -69,7 +69,8 @@ class PlanningService:
         return self.outputs(db,[AgendaCuidado.pts_id==pts_id,AgendaCuidado.objetivo_id==objective_id])
 
     def save(self, db, scope, pts_id, objective_id, payload, planning_id=None):
-        self.ancestry(db,scope,pts_id,objective_id,True)
+        plan = self.ancestry(db,scope,pts_id,objective_id,True)
+        if plan.status != 'ATIVO': raise PTSConflict('PTS_CLOSED')
         row=None
         if planning_id is not None:
             row=db.scalar(select(AgendaCuidado).where(AgendaCuidado.id==planning_id,AgendaCuidado.pts_id==pts_id,

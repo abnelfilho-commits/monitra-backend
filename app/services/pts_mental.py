@@ -91,6 +91,8 @@ class PTSMentalService:
             row=db.execute(select(PTS).where(PTS.id==pts_id,PTS.contexto_assistencial_id==context,
                 PTS.modulo_id==3).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none()
             if row is None:raise PTSDenied('PTS_UNAVAILABLE')
+        if action in ('update','objective_create','objective_update') and row.status != 'ATIVO':
+            raise PTSConflict('PTS_CLOSED')
         if action in ('create','reopen'):
             with db.no_autoflush:
                 conflict=db.execute(select(PTS.id).where(PTS.contexto_assistencial_id==context,

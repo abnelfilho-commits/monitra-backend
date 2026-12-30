@@ -68,19 +68,20 @@ class SessoesMentaisService:
     def output(self, db, scope, agenda, plan):
         rows = self.sessions(db, agenda, plan)
         display = self.planning.outputs(db, [AgendaCuidado.id == agenda.id])[0]
-        proposal = [] if rows else SchedulingEngine.generate_sessions(PlanejamentoAssistencial.from_model(agenda))
+        proposal = [] if rows or plan.status != 'ATIVO' else SchedulingEngine.generate_sessions(PlanejamentoAssistencial.from_model(agenda))
         if any(agenda.data_fim is None or item.data_agendada > agenda.data_fim for item in proposal):
             raise PlanningInvalid('Cronograma ultrapassa o período do planejamento.')
         return CronogramaMentalOut(pessoa_id=scope['person'], instituicao_id=scope['institution'],
             contexto_assistencial_id=scope['context'], pts_id=plan.id, objetivo_id=agenda.objetivo_id,
             planejamento_id=agenda.id, atividade=display.atividade_nome, ocupacao=display.ocupacao_nome,
             profissional=display.profissional_nome, quantidade_planejada=agenda.quantidade_sessoes,
-            quantidade_materializada=len(rows), pode_registrar=self.planning.pts.allowed(db, **scope, capability='ASSISTENCIAL_REGISTRAR') is not None,
+            quantidade_materializada=len(rows), pode_registrar=plan.status == 'ATIVO' and self.planning.pts.allowed(db, **scope, capability='ASSISTENCIAL_REGISTRAR') is not None,
             proposta=[dict(numero=i.numero, data=i.data_agendada, duracao_minutos=i.duracao_minutos) for i in proposal],
             sessoes=[self.output_session(db, row, plan) for row in rows])
 
     def generate(self, db, scope, pts_id, objective_id, planning_id, reviewed=None):
         agenda, plan = self.origin(db, scope, pts_id, objective_id, planning_id, True)
+        if plan.status != 'ATIVO': raise PTSConflict('PTS_CLOSED')
         existing = self.sessions(db, agenda, plan)
         if existing:
             if reviewed is not None:

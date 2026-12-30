@@ -87,7 +87,7 @@ class CarePlanService:
             raise HTTPException(400, 'CARE_LINE_NOT_FOUND: linha persistida não suportada.')
         return line
 
-    def plan(self, db, identity, user, write=False, require_link=None, lock=False):
+    def plan(self, db, identity, user, write=False, require_link=None, lock=False, require_active=True):
         # Resolve only persisted ancestry before loading protected plan content.
         scope = db.query(PTS.id, PTS.paciente_id, PTS.modulo_id).filter(
             PTS.id == identity, PTS.contexto_assistencial_id.is_(None)).first()
@@ -97,7 +97,10 @@ class CarePlanService:
         authorized_patient(db, user, scope.paciente_id, line.module_id, write=write,
                            require_link=write if require_link is None else require_link,
                            resolver=self.resolver)
-        return self.row(db, PTS, identity, lock=lock)
+        pts = self.row(db, PTS, identity, lock=lock or (write and require_active))
+        if write and require_active and pts.status != 'ATIVO':
+            raise HTTPException(409, 'PTS encerrado: reabra o plano antes de alterar seu planejamento.')
+        return pts
 
     def objective(self, db, identity, user, write=False):
         scope = db.query(PTSObjetivo.pts_id).filter(PTSObjetivo.id == identity).first()
@@ -171,10 +174,10 @@ class CarePlanService:
 
     @transaction
     def set_closed(self, db, identity, user, closed):
-        pts = self.plan(db, identity, user, write=True, require_link=not closed)
+        pts = self.plan(db, identity, user, write=True, require_link=not closed, require_active=False)
         # Same lock order as creation; reauthorize after acquiring the patient lock.
         self.patient(db, pts.paciente_id, user, lock=True)
-        pts = self.plan(db, identity, user, write=True, require_link=not closed, lock=True)
+        pts = self.plan(db, identity, user, write=True, require_link=not closed, lock=True, require_active=False)
         if not closed:
             self.conflict(db, pts.paciente_id, pts.modulo_id, pts.id)
         pts.status = 'ENCERRADO' if closed else 'ATIVO'
