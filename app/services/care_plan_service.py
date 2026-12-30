@@ -11,7 +11,8 @@ from functools import wraps
 from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError
 
-from app.core.acl import assert_clinica_access
+from app.core.acl import assert_clinica_access, is_admin_global
+from app.services.care_lines.access import authorized_patient
 from app.models import (Paciente, PTS, PTSObjetivo, AgendaCuidado, Profissional,
                         AtividadeTerapeutica, OcupacaoProfissional, AtividadeOcupacao,
                         SessaoAssistencial)
@@ -55,7 +56,8 @@ class CarePlanService:
         patient = query.first()
         if patient is None:
             raise HTTPException(404, 'Paciente não encontrado.')
-        assert_clinica_access(user, patient.clinica_id)
+        if not is_admin_global(user):
+            assert_clinica_access(user, patient.clinica_id)
         return patient
 
     @staticmethod
@@ -85,23 +87,34 @@ class CarePlanService:
             raise HTTPException(400, 'CARE_LINE_NOT_FOUND: linha persistida não suportada.')
         return line
 
-    def plan(self, db, identity, user, write=False):
-        pts = self.row(db, PTS, identity)
-        self.patient(db, pts.paciente_id, user)
-        if write:
-            self.assigned(pts)
-        return pts
+    def plan(self, db, identity, user, write=False, require_link=None, lock=False):
+        # Resolve only persisted ancestry before loading protected plan content.
+        scope = db.query(PTS.id, PTS.paciente_id, PTS.modulo_id).filter(
+            PTS.id == identity, PTS.contexto_assistencial_id.is_(None)).first()
+        if scope is None:
+            raise HTTPException(404, 'Recurso de plano de cuidado não encontrado.')
+        line = self.assigned(scope)
+        authorized_patient(db, user, scope.paciente_id, line.module_id, write=write,
+                           require_link=write if require_link is None else require_link,
+                           resolver=self.resolver)
+        return self.row(db, PTS, identity, lock=lock)
 
     def objective(self, db, identity, user, write=False):
-        obj = self.row(db, PTSObjetivo, identity)
-        pts = self.plan(db, obj.pts_id, user, write)
-        return obj, pts
+        scope = db.query(PTSObjetivo.pts_id).filter(PTSObjetivo.id == identity).first()
+        if scope is None:
+            raise HTTPException(404, 'Recurso de plano de cuidado não encontrado.')
+        pts = self.plan(db, scope.pts_id, user, write)
+        return self.row(db, PTSObjetivo, identity), pts
 
     def agenda(self, db, identity, user, write=False, lock=False):
-        agenda = self.row(db, AgendaCuidado, identity, lock)
-        _, pts = self.objective(db, agenda.objetivo_id, user, write)
-        if agenda.pts_id != pts.id:
+        scope = db.query(AgendaCuidado.pts_id, AgendaCuidado.objetivo_id).filter(
+            AgendaCuidado.id == identity, legacy_agenda()).first()
+        if scope is None:
+            raise HTTPException(404, 'Recurso de plano de cuidado não encontrado.')
+        _, pts = self.objective(db, scope.objetivo_id, user, write)
+        if scope.pts_id != pts.id:
             raise HTTPException(400, 'Agenda e objetivo não pertencem ao mesmo PTS.')
+        agenda = self.row(db, AgendaCuidado, identity, lock)
         if write and db.query(SessaoAssistencial.id).filter(
                 SessaoAssistencial.agenda_cuidado_id == identity,
                 SessaoAssistencial.paciente_id != pts.paciente_id).first():
@@ -119,8 +132,12 @@ class CarePlanService:
 
     @transaction
     def create(self, db, payload, user):
-        patient = self.patient(db, payload.paciente_id, user, lock=True)
-        line = self.resolver.resolve(db, patient.id, payload.modulo_id)
+        # Creation never infers a line from patient membership or route context.
+        patient, line = authorized_patient(db, user, payload.paciente_id,
+            payload.modulo_id, write=True, resolver=self.resolver)
+        self.patient(db, patient.id, user, lock=True)
+        authorized_patient(db, user, patient.id, line.module_id, write=True,
+                           resolver=self.resolver)
         self.conflict(db, patient.id, line.module_id)
         pts = PTS(paciente_id=patient.id, modulo_id=line.module_id,
                   data_inicio=payload.data_inicio, objetivo_geral=payload.objetivo_geral,
@@ -130,26 +147,35 @@ class CarePlanService:
         return pts
 
     def list_scoped(self, db, patient_id, user, requested_line=None):
-        self.patient(db, patient_id, user)
-        line = self.resolver.resolve(db, patient_id, requested_line)
-        return db.query(PTS).filter(PTS.contexto_assistencial_id.is_(None)).filter(PTS.paciente_id == patient_id,
-            PTS.modulo_id == line.module_id).order_by(PTS.id.desc()).all()
+        return self.list_plans(db, patient_id, user, requested_line)
 
     def list_plans(self, db, patient_id, user, requested_line=None):
         if requested_line is not None:
-            return self.list_scoped(db, patient_id, user, requested_line)
-        # Explicit compatibility path; never chooses an active plan across lines.
-        self.patient(db, patient_id, user)
-        return db.query(PTS).filter(PTS.contexto_assistencial_id.is_(None)).filter(PTS.paciente_id == patient_id).order_by(PTS.id.desc()).all()
+            _, line = authorized_patient(db, user, patient_id, requested_line,
+                                        require_link=False, resolver=self.resolver)
+            module_ids = [line.module_id]
+        else:
+            # Compatibility read: authorize every stored line, never infer one.
+            self.patient(db, patient_id, user)
+            module_ids = [row[0] for row in db.query(PTS.modulo_id).filter(
+                PTS.paciente_id == patient_id, PTS.contexto_assistencial_id.is_(None)
+            ).distinct().all()]
+            if not module_ids or None in module_ids:
+                raise HTTPException(400, 'CARE_LINE_REQUIRED: linha válida obrigatória.')
+            for module_id in module_ids:
+                authorized_patient(db, user, patient_id, module_id,
+                                   require_link=False, resolver=self.resolver)
+        return db.query(PTS).filter(PTS.contexto_assistencial_id.is_(None),
+            PTS.paciente_id == patient_id, PTS.modulo_id.in_(module_ids)
+        ).order_by(PTS.id.desc()).all()
 
     @transaction
     def set_closed(self, db, identity, user, closed):
-        pts = self.plan(db, identity, user)
-        # One lock order for close/reopen/create: patient first, then PTS.
+        pts = self.plan(db, identity, user, write=True, require_link=not closed)
+        # Same lock order as creation; reauthorize after acquiring the patient lock.
         self.patient(db, pts.paciente_id, user, lock=True)
-        pts = self.row(db, PTS, identity, lock=True)
+        pts = self.plan(db, identity, user, write=True, require_link=not closed, lock=True)
         if not closed:
-            self.assigned(pts)
             self.conflict(db, pts.paciente_id, pts.modulo_id, pts.id)
         pts.status = 'ENCERRADO' if closed else 'ATIVO'
         pts.data_fim = date.today() if closed else None

@@ -67,18 +67,18 @@ class CarePlanTests(unittest.TestCase):
             model.__table__.create(self.engine)
         self.db=Session(self.engine)
         seed(self.db)
-        self.user=SimpleNamespace(id=50,perfil='PROFISSIONAL',clinica_id=1)
+        self.user=SimpleNamespace(id=50,perfil='PROFISSIONAL',clinica_id=1,profissional_id=70)
         self.service=CarePlanService()
 
     def tearDown(self):
         self.db.close()
         self.engine.dispose()
 
-    def create(self, pid=10, module=None):
+    def create(self, pid=10, module=1):
         return self.service.create(self.db,PTSCreate(paciente_id=pid,modulo_id=module,data_inicio=DAY),self.user)
 
     def agenda(self, pid=10, activity=1):
-        pts=self.create(pid)
+        pts=self.create(pid, 2 if pid == 20 else 1)
         obj=self.service.create_objective(self.db,pts.id,PTSObjetivoCreate(descricao='Goal'),self.user)
         payload=AgendaCuidadoCreate(pts_id=pts.id,objetivo_id=obj.id,atividade_id=activity,
             ocupacao_id=1,profissional_id=70,frequencia_semanal=1,duracao_minutos=30,
@@ -106,20 +106,23 @@ class CarePlanTests(unittest.TestCase):
 
     def test_neuro_cardio_and_actor(self):
         self.assertEqual(self.create().modulo_id,1)
-        cardio=self.create(20)
+        cardio=self.create(20,2)
         self.assertEqual((cardio.modulo_id,cardio.criado_por_usuario_id),(2,50))
 
     def test_ambiguity_explicit_lines_and_conflict(self):
-        with self.assertRaises(AmbiguousCareLine): self.create(40)
+        with self.assertRaises(HTTPException) as missing: self.create(40, None)
+        self.assertEqual(missing.exception.status_code,400)
         self.create(40,1); self.create(40,2)
         with self.assertRaises(HTTPException): self.create(40,1)
         self.assertEqual(self.db.query(PTS).count(),2)
 
     def test_invalid_unlinked_inactive(self):
-        for module,error in ((99,CareLineNotFound),(2,PatientCareLineNotFound)):
-            with self.assertRaises(error): self.create(10,module)
+        for module, status in ((None,400),(99,400),(2,403)):
+            with self.assertRaises(HTTPException) as denied: self.create(10,module)
+            self.assertEqual(denied.exception.status_code,status)
         self.db.get(ModuloClinico,1).ativo=False; self.db.commit()
-        with self.assertRaises(PatientCareLineNotFound): self.create(10,1)
+        with self.assertRaises(HTTPException) as denied: self.create(10,1)
+        self.assertEqual(denied.exception.status_code,400)
 
     def test_close_reopen_conflict(self):
         pts=self.create(); pid=pts.id
@@ -131,29 +134,39 @@ class CarePlanTests(unittest.TestCase):
         self.service.set_closed(self.db,pid,self.user,False)
         self.assertEqual((pts.status,pts.data_fim),('ATIVO',None))
 
-    def test_null_read_no_inference_and_safe_close(self):
+    def test_null_plan_all_operations_denied_without_mutation(self):
+        # Approved replacement: unassigned plans are invalid, including reads/close.
         pts=PTS(paciente_id=10,modulo_id=None,data_inicio=DAY)
         self.db.add(pts); self.db.commit(); pid=pts.id
-        self.assertEqual(len(self.service.list_plans(self.db,10,self.user)),1)
+        for operation in (lambda:self.service.list_plans(self.db,10,self.user),
+                          lambda:self.service.plan(self.db,pid,self.user),
+                          lambda:self.service.set_closed(self.db,pid,self.user,True),
+                          lambda:self.service.set_closed(self.db,pid,self.user,False),
+                          lambda:self.service.create_objective(self.db,pid,PTSObjetivoCreate(descricao='x'),self.user)):
+            with self.assertRaises(HTTPException) as denied: operation()
+            self.assertEqual(denied.exception.status_code,400)
         self.assertEqual(self.service.list_plans(self.db,10,self.user,1),[])
-        with self.assertRaises(HTTPException): self.service.set_closed(self.db,pid,self.user,False)
-        with self.assertRaises(HTTPException): self.service.create_objective(self.db,pid,PTSObjetivoCreate(descricao='x'),self.user)
-        self.service.set_closed(self.db,pid,self.user,True)
-        self.assertIsNone(pts.modulo_id)
+        self.db.refresh(pts)
+        self.assertIsNone(pts.modulo_id); self.assertEqual(pts.status,'ATIVO')
+        self.assertEqual(self.db.query(PTSObjetivo).count(),0)
 
     def test_historical_identity_survives_link_deactivation(self):
         pts=self.create(); pid=pts.id
         self.db.query(PacienteModulo).filter_by(paciente_id=10).first().ativo=False
         self.db.commit()
+        self.assertEqual(self.service.list_plans(self.db,10,self.user,1)[0].id,pid)
         self.service.set_closed(self.db,pid,self.user,True)
-        self.service.set_closed(self.db,pid,self.user,False)
-        self.assertEqual(pts.modulo_id,1)
+        # Approved replacement: historical close allowed, continuation/reopen denied.
+        with self.assertRaises(HTTPException) as denied: self.service.set_closed(self.db,pid,self.user,False)
+        self.assertEqual(denied.exception.status_code,403)
+        self.db.refresh(pts)
+        self.assertEqual((pts.modulo_id,pts.status),(1,'ENCERRADO'))
 
     def test_acl_admin_and_admin_clinica(self):
         for role in ('PROFISSIONAL','ADMIN_CLINICA'):
             self.user.perfil=role
             with self.assertRaises(HTTPException) as cm: self.create(30,1)
-            self.assertEqual(cm.exception.status_code,403)
+            self.assertEqual(cm.exception.status_code,404)
             with self.assertRaises(HTTPException): self.service.list_plans(self.db,30,self.user)
         self.user.perfil='ADMIN'; pts=self.create(30,1)
         self.user.perfil='ADMIN_CLINICA'
@@ -179,7 +192,7 @@ class CarePlanTests(unittest.TestCase):
         with self.assertRaises(HTTPException): self.service.update_agenda(self.db,agenda.id,AgendaCuidadoUpdate(observacoes='x'),self.user)
 
     def test_agenda_mismatched_pts_and_update_professional(self):
-        agenda=self.agenda(); other=self.create(20)
+        agenda=self.agenda(); other=self.create(20,2)
         payload=AgendaCuidadoCreate(pts_id=other.id,objetivo_id=agenda.objetivo_id,atividade_id=2,
             ocupacao_id=1,profissional_id=70,frequencia_semanal=1,duracao_minutos=30,data_inicio=DAY)
         with self.assertRaises(HTTPException): self.service.create_agenda(self.db,payload,self.user)
@@ -312,10 +325,12 @@ class CarePlanTests(unittest.TestCase):
             status,body=self.request(method,path,payload)
             self.assertEqual(status,403,(path,body))
 
-    def test_scoped_read_ambiguity_and_auto_resolution(self):
+    def test_scoped_read_uses_stored_lines_without_auto_assignment(self):
         self.create()
         self.assertEqual(len(self.service.list_scoped(self.db,10,self.user)),1)
-        with self.assertRaises(AmbiguousCareLine): self.service.list_scoped(self.db,40,self.user)
+        self.assertEqual(self.service.list_scoped(self.db,40,self.user,2),[])
+        with self.assertRaises(HTTPException) as denied: self.service.list_scoped(self.db,40,self.user)
+        self.assertEqual(denied.exception.status_code,400)
 
     def test_session_patient_mismatch_rejected(self):
         agenda=self.agenda(); session=self.sessions(agenda)[0]
@@ -327,11 +342,13 @@ class CarePlanTests(unittest.TestCase):
         from app.services.care_lines import NEURO, CARDIO, CareLineRegistry, CareLineResolver, CareLineInactive
         future=replace(NEURO,code='FUTURE',slug='future',module_id=9)
         self.db.add(ModuloClinico(id=9,nome='Synthetic',slug='future',ativo=True))
-        self.db.add(PacienteModulo(paciente_id=10,modulo_id=9,ativo=True)); self.db.commit()
+        self.db.add(PacienteModulo(paciente_id=10,modulo_id=9,ativo=True))
+        self.db.add(ProfissionalModulo(profissional_id=70,modulo_id=9)); self.db.commit()
         self.service=CarePlanService(CareLineResolver(CareLineRegistry([NEURO,CARDIO,future])))
         self.assertEqual(self.create(10,9).modulo_id,9)
         self.service=CarePlanService(CareLineResolver(CareLineRegistry([replace(NEURO,active=False),CARDIO])))
-        with self.assertRaises(CareLineInactive): self.create(10,1)
+        with self.assertRaises(HTTPException) as denied: self.create(10,1)
+        self.assertEqual(denied.exception.status_code,400)
 
     def test_inactive_link_and_catalog(self):
         agenda=self.agenda()
@@ -342,7 +359,8 @@ class CarePlanTests(unittest.TestCase):
         with self.assertRaises(HTTPException): self.service.update_agenda(self.db,agenda.id,AgendaCuidadoUpdate(observacoes='x'),self.user)
         link=self.db.query(PacienteModulo).filter_by(paciente_id=20).one()
         link.ativo=False; self.db.commit()
-        with self.assertRaises(PatientCareLineNotFound): self.create(20,2)
+        with self.assertRaises(HTTPException) as denied: self.create(20,2)
+        self.assertEqual(denied.exception.status_code,403)
 
     def test_python39(self):
         root=Path(__file__).resolve().parents[1]
